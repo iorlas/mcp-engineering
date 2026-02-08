@@ -103,6 +103,91 @@ class ResourceList(BaseModel):
 - Multi-source → prefix indicates origin: `gh_`, `jira_`
 - Single source → native IDs are fine (UUIDs, integers, whatever)
 
+### Response Format
+
+**Collections (list endpoints):**
+
+1. **Flat items** (all fields are scalars) → **TSV** via `to_tsv()` in `TsvList` envelope.
+   TSV needs no quoting (issue titles contain commas but never tabs) and is ~50% fewer tokens than JSON arrays for tabular data.
+   Values containing `\n` are safe — `to_tsv` uses `str()` which handles escaping.
+   Examples: `list_issues`, `list_labels`, `search_repos`
+
+2. **Nested items** (fields contain lists, dicts, or nested BaseModels) → evaluate:
+   - **TOON** ([toonformat.dev](https://toonformat.dev)) — 30-60% fewer tokens than JSON, tabular arrays for uniform items. Use `python-toon` (`toon.encode()`). Best for uniform arrays with nested fields.
+   - **JSON** — fallback if TOON doesn't fit (deeply non-uniform, highly nested).
+
+**Single-item responses** (get, add, mutations) → **JSON** (default Pydantic serialization).
+
+#### TSV Envelope
+
+```python
+class TsvList(BaseModel):
+    data: str      # TSV: header row + data rows
+    total: int
+    offset: int
+    has_more: bool
+```
+
+Pipeline: **Filter → Sort → Paginate → Project → `to_tsv()`** → wrap in `TsvList`
+
+```python
+result = project(paginated, fields)
+return TsvList(data=to_tsv(result), total=total, offset=offset, has_more=has_more)
+```
+
+`fields` controls TSV columns.
+
+### Token Budget
+
+Default `limit=50`. Truncate large results with message: `"Showing 50 of 182. Use filter_expr to narrow."`
+
+## Tool Design — Parameter Descriptions
+
+FastMCP builds per-parameter JSON schema via Pydantic's `Field()` — but with no args, parameters only get type + default, **no `"description"`**. Descriptions add tokens to every tool call, so only include them when they carry real information beyond what name + type already convey.
+
+**Two-tier approach:** Describe params that need it, skip descriptions for self-documenting ones:
+
+```python
+@mcp.tool
+def list_issues(
+    filter_expr: Annotated[str | None, Field(description="JMESPath filter; search(@, 'text') for text search")] = None,
+    fields: Annotated[list[str] | None, Field(description="Fields (id auto-incl.)")] = None,
+    sort_by: Annotated[str | None, Field(description="Sort field, - prefix for desc")] = None,
+    limit: Annotated[int, Field()] = DEFAULT_LIMIT,
+    offset: Annotated[int, Field()] = 0,
+) -> IssueList:
+    """List issues. Fields: title, status, priority, assignee, ..."""
+```
+
+**Describe** — description adds real info:
+- `filter_expr` — agent needs to know the filter language (JMESPath)
+- `fields` — "Fields (id auto-incl.)"
+- `sort_by` — "Sort field, - prefix for desc"
+- `repo` — format example (`owner/repo`)
+- `depth` — "Depth. 1=top, 2=sub, None=all"
+
+**Skip** — name + type + context suffice:
+- `limit`, `offset` — universal pagination
+- `query`, `name` — plain search terms
+- `issue_id` — obvious from name + `int` type
+- `issue_type` — enum values self-document via JSON schema
+- `language`, `is_archived` — obvious from name + type context
+- **Docstrings**: One-liner + available fields list. Drop articles/filler.
+
+## Token Optimization
+
+Parameter descriptions cost tokens on every request. Cross-tool patterns should be standardized to a single canonical form:
+
+**Deduplication:** Use the same description for `filter_expr` across all tools — "JMESPath filter; search(@, 'text') for text search" — not per-tool variations.
+
+**Standardization:** One canonical `sort_by` description ("Sort field, - prefix for desc") instead of different phrasings per tool.
+
+**Micro-compression:** "Fields subset (id auto-included)" → "Fields (id auto-incl.)" — across 7 occurrences, this adds up.
+
+**Docstring compression:** Drop articles, filler words, qualifiers. "Search issues." not "Search issues by name or keyword."
+
+**Self-documenting params:** If name + type + enum context tell the story, skip the description entirely. `language: str`, `is_archived: bool` need no description when `issue_type` enum provides context.
+
 ## Query Engine
 
 JMESPath with custom `search()` function for case-insensitive text search.
@@ -182,3 +267,5 @@ raise ValueError(f"Invalid ID format: {id}. Expected gh_xxxxxxxx from search res
 - [SEP-1576: Token Bloat in MCP](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1576)
 - [NLT: Natural Language Tools (ArXiv 2510.14453)](https://arxiv.org/abs/2510.14453)
 - [Less is More (ArXiv 2411.15399)](https://arxiv.org/abs/2411.15399)
+- [10 Strategies to Reduce MCP Token Bloat](https://thenewstack.io/how-to-reduce-mcp-token-bloat/)
+- [TOON Format Spec](https://toonformat.dev/reference/spec.html)
