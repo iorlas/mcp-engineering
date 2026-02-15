@@ -69,7 +69,21 @@ paginated, total, has_more = paginate(filtered, limit, offset)
 result = project(paginated, fields)  # Dicts only if fields specified
 ```
 
-Field recommendations go in `Field(description=...)`, available fields in the docstring.
+Field recommendations go in `Field(description=...)`, available fields in the docstring:
+
+```python
+@mcp.tool
+def list_issues(
+    fields: Annotated[list[str] | None, Field(
+        description='Fields to project (id always included). Recommendations:\n- Overview: ["title", "status", "priority"]'
+    )] = None,
+    ...
+):
+    """List issues in project tracker.
+
+    Available fields: id (auto), title, status, priority, assignee, ...
+    """
+```
 
 ### CRUD Actions
 
@@ -176,17 +190,30 @@ def list_issues(
 
 ## Token Optimization
 
-Parameter descriptions cost tokens on every request. Cross-tool patterns should be standardized to a single canonical form:
+Parameter descriptions cost tokens on every request. Cross-tool patterns should be standardized to a single canonical form.
 
-**Deduplication:** Use the same description for `filter_expr` across all tools — "JMESPath filter; search(@, 'text') for text search" — not per-tool variations.
+Measured via schema snapshot budget test (OpenAI tool format, 13 tools across 3 servers).
 
-**Standardization:** One canonical `sort_by` description ("Sort field, - prefix for desc") instead of different phrasings per tool.
+**Baseline**: 7964 chars (~1991 tokens) → **Final**: 7256 chars (~1814 tokens) = **-708 chars (-177 tokens, -8.9%)**
 
-**Micro-compression:** "Fields subset (id auto-included)" → "Fields (id auto-incl.)" — across 7 occurrences, this adds up.
+### Techniques Tested
 
-**Docstring compression:** Drop articles, filler words, qualifiers. "Search issues." not "Search issues by name or keyword."
+| # | Technique | Ref | Savings | Risk | Rec |
+|---|-----------|-----|---------|------|-----|
+| 1 | Drop self-documenting param descriptions (`language`, `is_archived`) | [NLT](https://arxiv.org/abs/2510.14453) | -141 chars | Low | Adopt |
+| 2 | Standardize `sort_by` desc across tools ("Sort field, - prefix for desc") | [SEP-1576](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1576) | -133 chars | Low | Adopt |
+| 3 | Compress tool docstrings — drop articles, filler, qualifiers | [10 Strategies](https://thenewstack.io/how-to-reduce-mcp-token-bloat/) | -126 chars | Low | Adopt |
+| 4 | Micro-compress remaining param descriptions | [Anthropic engineering](https://www.anthropic.com/engineering/code-execution-with-mcp) | -247 chars | Low | Adopt |
+| 5 | Deduplicate `filter_expr` to "JMESPath filter" across all 7 tools | [SEP-1576](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1576) | -258 chars | Medium | Adopt |
+| 6 | Drop `page` description — `page: int = 1` is obvious | [NLT](https://arxiv.org/abs/2510.14453) | -48 chars | Low | Adopt |
 
-**Self-documenting params:** If name + type + enum context tell the story, skip the description entirely. `language: str`, `is_archived: bool` need no description when `issue_type` enum provides context.
+### Key Takeaways
+
+- **Deduplication has highest yield** (Exp 5: -258 chars). Same param described differently across tools = pure waste.
+- **Micro-compression adds up** (Exp 4: -247 chars). "Fields subset (id auto-included)" → "Fields (id auto-incl.)" across 7 occurrences.
+- **Self-documenting params need no description** (Exp 1, 6: -189 combined). If name + type + enum context tell the story, skip the description.
+- **Standardize cross-tool patterns once** (Exp 2: -133 chars). One canonical `sort_by` description, not per-tool examples.
+- **Docstring compression is modest but free** (Exp 3: -126 chars). Articles and filler words add zero signal.
 
 ## Query Engine
 
@@ -249,6 +276,28 @@ raise ValueError("Invalid ID")
 
 # Good
 raise ValueError(f"Invalid ID format: {id}. Expected gh_xxxxxxxx from search results.")
+```
+
+## Testing
+
+- `@pytest.mark.unit` — Pure logic tests
+- `@pytest.mark.contract` + `@pytest.mark.vcr` — HTTP replay with cassettes
+
+### Schema Snapshot Tests (mandatory)
+
+Every MCP server must have a schema snapshot test that:
+1. Converts tools via the real framework pipeline (`convert_to_openai_tool`) — not raw MCP schemas
+2. Stores compact JSON snapshots per MCP server (`json.dumps(tools)`, no pretty-printing)
+3. Snapshot file size = actual token budget sent to the model
+
+This catches: prompt regressions, accidental param additions, token budget drift, and framework serialization changes.
+
+```bash
+# Detect changes
+pytest tests/test_tool_schemas.py -v
+
+# Accept changes after review
+pytest tests/test_tool_schemas.py --update-snapshots
 ```
 
 ## Anti-Patterns
