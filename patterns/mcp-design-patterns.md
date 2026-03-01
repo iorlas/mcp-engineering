@@ -317,4 +317,5 @@ pytest tests/test_tool_schemas.py --update-snapshots
 - [NLT: Natural Language Tools (ArXiv 2510.14453)](https://arxiv.org/abs/2510.14453)
 - [Less is More (ArXiv 2411.15399)](https://arxiv.org/abs/2411.15399)
 - [10 Strategies to Reduce MCP Token Bloat](https://thenewstack.io/how-to-reduce-mcp-token-bloat/)
+- [Speakeasy: 100x Token Reduction](https://www.speakeasy.com/blog/100x-token-reduction-dynamic-toolsets)
 - [TOON Format Spec](https://toonformat.dev/reference/spec.html)
